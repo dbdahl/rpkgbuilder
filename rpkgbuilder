@@ -45,7 +45,12 @@ or begin
     exit 1
 end
 
-Rscript -e 'drat::insertPackage("'$pkg_filename'", repodir=".", action="archive")'; or exit $status
+if string match -q '*.tgz' -- $pkg_basename
+    Rscript -e 'drat::insertPackage("'$pkg_filename'", repodir=".", action="archive", OSflavour="aarch64-apple-darwin20")'
+else
+    Rscript -e 'drat::insertPackage("'$pkg_filename'", repodir=".", action="archive")'
+end
+or exit $status
 
 just deploy; or exit $status
 
