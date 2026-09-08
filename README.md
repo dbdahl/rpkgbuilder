@@ -16,14 +16,7 @@ To install the latest version of a package, for example `salso`, run this in
 R:
 
 ```r
-install.packages(
-  "salso",
-  repos = c(
-    "https://dahl.byu.edu/r",
-    "https://dbdahl.r-universe.dev",
-    "https://cloud.r-project.org"
-  )
-)
+install.packages("salso", repos = c("https://dahl.byu.edu/r", "https://dbdahl.r-universe.dev", "https://cloud.r-project.org"))
 ```
 
 ## Check an Installed Version
