@@ -1,6 +1,14 @@
 actions:
     @gh run list -R dbdahl/rpkgbuilder --workflow build-r-binaries.yml --limit 10
 
+# Check a deployed source package, such as salso_0.3.72, on macOS,
+# macOS-intel, or windows.
+check source_basename os="macOS":
+    gh workflow run check-r-package.yml --repo dbdahl/rpkgbuilder --ref main -f source_basename={{source_basename}} -f os={{os}}
+
+checks:
+    @gh run list -R dbdahl/rpkgbuilder --workflow check-r-package.yml --limit 10
+
 deploy:
     #!/usr/bin/env bash
     set -euo pipefail
