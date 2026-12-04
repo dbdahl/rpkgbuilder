@@ -20,9 +20,24 @@ deploy:
 remove-r-version r_version: && _deploy-reminder
     rm -rf bin/*/contrib/{{r_version}} bin/*/*/contrib/{{r_version}}
 
-# Delete every version of a package, source and binaries.
+# Delete every version of a package, source and binaries, and its runs on
+# GitHub Actions, whose logs and artifacts can hold its code. Its runs are
+# those whose titles start with PACKAGE_ or check PACKAGE_.
 remove package: && _deploy-reminder
-    Rscript cranlike.R remove {{package}}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    package={{quote(package)}}
+    if [[ ! $package =~ ^[[:alpha:]][[:alnum:].]*$ ]]; then
+      echo "not a package name: $package" >&2
+      exit 1
+    fi
+    runs=$(gh run list --repo dbdahl/rpkgbuilder --limit 1000 --json databaseId,displayTitle \
+      --jq ".[] | select(.displayTitle | startswith(\"${package}_\") or startswith(\"check ${package}_\")) | .databaseId")
+    for run in $runs; do
+      gh api --silent -X DELETE "repos/dbdahl/rpkgbuilder/actions/runs/$run"
+    done
+    echo "Deleted $(wc -w <<< "$runs") GitHub Actions runs of $package."
+    Rscript cranlike.R remove "$package"
 
 sources:
     #!/usr/bin/env Rscript
