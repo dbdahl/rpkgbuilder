@@ -19,10 +19,11 @@ on:
           - windows
           - windows-arm
           - macOS
+          - macOS-intel
 
 jobs:
   build-r-package:
-    runs-on: ${{ inputs.os == 'windows' && 'windows-latest' || inputs.os == 'windows-arm' && 'windows-11-arm' || 'macos-latest' }}
+    runs-on: ${{ inputs.os == 'windows' && 'windows-latest' || inputs.os == 'windows-arm' && 'windows-11-arm' || inputs.os == 'macOS-intel' && 'macos-15-intel' || 'macos-latest' }}
 
     steps:
       - name: Install Rust GNU Toolchain (Windows x86_64 only)
@@ -178,41 +179,29 @@ jobs:
         run: |
           R CMD INSTALL --build ${SOURCE_BASENAME}.tar.gz
 
-      - name: Locate Built Binary
-        shell: bash
-        run: |
-          shopt -s nullglob
-          files=( "${SOURCE_BASENAME}"*.tgz "${SOURCE_BASENAME}"*.zip )
-          if [ "${#files[@]}" -ne 1 ]; then
-            echo "Expected exactly one built binary artifact, found ${#files[@]}." >&2
-            printf '%s\n' "${files[@]}" >&2
-            exit 1
-          fi
-          echo "BINARY_FILE=${files[0]}" >> $GITHUB_ENV
-          echo "BINARY_NAME=$(basename "${files[0]}")" >> $GITHUB_ENV
-
-      # The community builds of R for Windows ARM64 look for binaries in their
-      # own directory, which has changed before. rpkgbuilder files the binary
-      # under bin/windows/arm64; this shows whether that still matches.
-      - name: Report Binary Repository Path (Windows ARM64 only)
-        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+      # The R that built the binary knows where binaries for it belong in a
+      # CRAN-like repository, e.g. bin/macosx/sonoma-arm64/contrib/4.6, so the
+      # artifact holds the binary at that path for rpkgbuilder to copy.
+      - name: Place Binary at Its Repository Path
         shell: Rscript {0}
         run: |
-          line <- sprintf(
-            "R %s (%s, pkgType %s) installs binaries from <repo>%s",
-            getRversion(),
-            R.version$platform,
-            .Platform$pkgType,
-            contrib.url("", type = "binary")
-          )
+          base <- Sys.getenv("SOURCE_BASENAME")
+          files <- Sys.glob(paste0(base, c("*.tgz", "*.zip")))
+          if (length(files) != 1L) {
+            stop("Expected exactly one built binary, found ", length(files),
+                 ": ", paste(files, collapse = ", "))
+          }
+          dir <- sub("^/", "", contrib.url("", type = "binary"))
+          dir.create(file.path("repo", dir), recursive = TRUE)
+          stopifnot(file.copy(files, file.path("repo", dir)))
+          line <- sprintf("%s/%s (R %s, %s)", dir, files, getRversion(), R.version$platform)
           message(line)
           cat(line, "\n", file = Sys.getenv("GITHUB_STEP_SUMMARY"), append = TRUE)
 
       - name: Upload Binary R Package
-        id: upload
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.BINARY_NAME }}
-          path: ${{ env.BINARY_FILE }}
-          archive: false
+          name: ${{ env.SOURCE_BASENAME }}-${{ inputs.os }}
+          path: repo/
           retention-days: 1
+          if-no-files-found: error

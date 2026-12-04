@@ -1,41 +1,54 @@
 #!/usr/bin/fish
 
+# Add an R package file to the repository and deploy it. For a source
+# tarball, optionally build binaries on GitHub Actions, wait for them, add
+# them as well, and deploy again.
+
 set script_name (basename (status --current-filename))
+set repo dbdahl/rpkgbuilder
 
 if test (count $argv) -lt 1 -o (count $argv) -gt 2
-    echo "usage: $script_name PACKAGE_FILE [none|windows|windows-arm|macOS|both|all]" >&2
+    echo "usage: $script_name PACKAGE_FILE [none|windows|windows-arm|macOS|macOS-intel|both|all]" >&2
     exit 1
 end
 
-set pkg_filename (realpath $argv[1])
+set pkg_filename (realpath $argv[1]); or exit $status
 set target none
-set package_kind ""
 
 if test (count $argv) -eq 2
     set target $argv[2]
 end
 
+# The platforms to build on, as the build workflow names them.
 switch $target
-    case none windows windows-arm both all
-    case macOS macos
-        set target macOS
+    case none
+        set platforms
+    case windows windows-arm macOS macOS-intel
+        set platforms $target
+    case macos
+        set platforms macOS
+    case both
+        set platforms windows macOS
+    case all
+        set platforms windows windows-arm macOS macOS-intel
     case '*'
-        echo "invalid target '$target' (expected none, windows, windows-arm, macOS, both, or all)" >&2
+        echo "invalid target '$target' (expected none, windows, windows-arm, macOS, macOS-intel, both, or all)" >&2
         exit 1
 end
 
 set pkg_basename (basename $pkg_filename)
-set source_basename ""
 
-if string match -rq '\.tar\.gz$' -- $pkg_basename
-    set package_kind source
-    set source_basename (string replace -r '\.tar\.gz$' '' -- $pkg_basename)
-else if string match -rq '\.(zip|tgz)$' -- $pkg_basename
-    set package_kind binary
-else
+if not string match -rq '\.(tar\.gz|tgz|zip)$' -- $pkg_basename
     echo "expected an R package file ending in .tar.gz, .tgz, or .zip: $pkg_basename" >&2
     exit 1
 end
+
+if set -q platforms[1]; and not string match -q '*.tar.gz' -- $pkg_basename
+    echo "builds start only from a source tarball (.tar.gz)" >&2
+    exit 1
+end
+
+set source_basename (string replace -r '\.tar\.gz$' '' -- $pkg_basename)
 
 cd (dirname (realpath (status --current-filename))); or exit $status
 
@@ -45,64 +58,64 @@ or begin
     exit 1
 end
 
-set pkg_name (string replace -r '_.*' '' -- $pkg_basename)
-
-if string match -q '*.tgz' -- $pkg_basename
-    Rscript -e 'drat::insertPackage("'$pkg_filename'", repodir=".", action="archive", OSflavour="aarch64-apple-darwin20")'
-else if string match -q '*.zip' -- $pkg_basename
-    and unzip -p $pkg_filename $pkg_name/DESCRIPTION | string match -qr '^Built: .*aarch64-w64-mingw32'
-    # drat files every .zip under bin/windows/contrib, where an ARM64 binary
-    # would replace the x86_64 one of the same name. R for Windows ARM64 looks
-    # under bin/windows/arm64/contrib instead, so give drat a staging
-    # repository whose bin/windows is that directory.
-    mkdir -p bin/windows/arm64; or exit $status
-    set staging (mktemp -d); or exit $status
-    mkdir $staging/bin
-    and touch $staging/index.html
-    and ln -s (realpath bin/windows/arm64) $staging/bin/windows
-    and Rscript -e 'drat::insertPackage("'$pkg_filename'", repodir="'$staging'", action="archive")'
-    set insert_status $status
-    rm -r $staging
-    test $insert_status -eq 0
-else
-    Rscript -e 'drat::insertPackage("'$pkg_filename'", repodir=".", action="archive")'
+if set -q platforms[1]; and not type -q gh
+    echo "gh is required to build on GitHub Actions" >&2
+    exit 1
 end
-or exit $status
 
+Rscript cranlike.R insert $pkg_filename; or exit $status
 just deploy; or exit $status
 
-if test $target = none
+if not set -q platforms[1]
     exit 0
 end
 
-if test $package_kind != source
-    echo "GitHub Actions dispatch is only supported for source tarballs (.tar.gz)" >&2
-    exit 1
-end
-
-type -q gh
-or begin
-    echo "gh is required to dispatch GitHub Actions workflows" >&2
-    exit 1
-end
-
-function dispatch_build --argument-names os_name source_name
-    echo "dispatching GitHub Actions build for $source_name on $os_name"
-    gh workflow run build-r-binaries.yml \
-        --repo dbdahl/rpkgbuilder \
+# Start every build before waiting for any, so that they run at once.
+set run_ids
+for platform in $platforms
+    set -l output (gh workflow run build-r-binaries.yml \
+        --repo $repo \
         --ref main \
-        -f source_basename="$source_name" \
-        -f os="$os_name"
+        -f source_basename="$source_basename" \
+        -f os="$platform" 2>&1)
+    set -l dispatch_status $status
+    set -l run_id (string match -rg '/actions/runs/(\d+)' -- $output)
+    if test $dispatch_status -ne 0 -o -z "$run_id[1]"
+        printf '%s\n' $output >&2
+        echo "could not start the $platform build" >&2
+        exit 1
+    end
+    set -a run_ids $run_id[1]
+    echo "building $source_basename on $platform: https://github.com/$repo/actions/runs/$run_id[1]"
 end
 
-switch $target
-    case windows windows-arm macOS
-        dispatch_build $target $source_basename; or exit $status
-    case both
-        dispatch_build windows $source_basename; or exit $status
-        dispatch_build macOS $source_basename; or exit $status
-    case all
-        dispatch_build windows $source_basename; or exit $status
-        dispatch_build windows-arm $source_basename; or exit $status
-        dispatch_build macOS $source_basename; or exit $status
+# Each build's artifact holds its binary at the path where it belongs.
+set downloads (mktemp -d); or exit $status
+set failed
+
+for i in (seq (count $platforms))
+    echo "waiting for the $platforms[$i] build"
+    if gh run watch $run_ids[$i] --repo $repo --exit-status --interval 30 >/dev/null
+        and gh run download $run_ids[$i] --repo $repo --dir $downloads/$platforms[$i]
+        continue
+    end
+    echo "the $platforms[$i] build failed: https://github.com/$repo/actions/runs/$run_ids[$i]" >&2
+    set -a failed $platforms[$i]
 end
+
+set result 0
+
+if test (count $failed) -lt (count $platforms)
+    Rscript cranlike.R import $downloads
+    and just deploy
+    or set result 1
+end
+
+rm -r $downloads
+
+if set -q failed[1]
+    echo "no binaries from: $failed" >&2
+    exit 1
+end
+
+exit $result

@@ -16,20 +16,13 @@ deploy:
     mv README.html index.html
     rsync -av --delete index.html src bin dahl.byu.edu:docs/devel/website-professional/html/rpkgbuilder/
 
+# Delete the binaries for an R version, such as 4.5, on every platform.
 remove-r-version r_version: && _deploy-reminder
-    rm -rf bin/windows/contrib/{{r_version}}
-    rm -rf bin/windows/arm64/contrib/{{r_version}}
-    rm -rf bin/macosx/big-sur-arm64/contrib/{{r_version}}
+    rm -rf bin/*/contrib/{{r_version}} bin/*/*/contrib/{{r_version}}
 
-remove package: && _update-indexes _deploy-reminder
-    rm -f src/contrib/{{package}}_*.tar.gz
-    rm -f bin/windows/contrib/*/{{package}}_*.zip
-    rm -f bin/windows/arm64/contrib/*/{{package}}_*.zip
-    rm -f bin/macosx/big-sur-arm64/contrib/*/{{package}}_*.tgz
-    rm -rf src/contrib/Archive/{{package}}
-    rm -rf bin/windows/contrib/*/Archive/{{package}}
-    rm -rf bin/windows/arm64/contrib/*/Archive/{{package}}
-    rm -rf bin/macosx/big-sur-arm64/contrib/*/Archive/{{package}}
+# Delete every version of a package, source and binaries.
+remove package: && _deploy-reminder
+    Rscript cranlike.R remove {{package}}
 
 sources:
     #!/usr/bin/env Rscript
@@ -42,21 +35,21 @@ sources:
       quote = FALSE
     )
 
-windows: (_binaries "bin/windows/contrib/*/PACKAGES")
+windows: (_binaries "windows")
 
-windows-arm: (_binaries "bin/windows/arm64/contrib/*/PACKAGES")
+macos: (_binaries "macosx")
 
-macos: (_binaries "bin/macosx/big-sur-arm64/contrib/*/PACKAGES")
-
-_binaries glob:
+_binaries os:
     #!/usr/bin/env Rscript
-    paths <- Sys.glob("{{glob}}")
-    if (!length(paths)) {
-      quit(save = "no")
-    }
+    paths <- list.files("bin/{{os}}", "^PACKAGES$", recursive = TRUE, full.names = TRUE)
+    paths <- grep("/contrib/[0-9]+[.][0-9]+/PACKAGES$", paths, value = TRUE)
     rows <- lapply(paths, function(path) {
       x <- read.dcf(path)
+      if (!nrow(x)) {
+        return(NULL)
+      }
       data.frame(
+        Platform = sub("^bin/(.*)/contrib/.*", "\\1", path),
         R = sub(".*/contrib/([^/]+)/PACKAGES$", "\\1", path),
         Package = x[, "Package"],
         Version = x[, "Version"],
@@ -65,33 +58,11 @@ _binaries glob:
       )
     })
     out <- do.call(rbind, rows)
-    o <- order(out$R, out$Package)
-    write.table(out[o, , drop = FALSE], row.names = FALSE, col.names = TRUE, quote = FALSE)
-
-# Update the package indexes as drat::updateRepo() does, except that a
-# directory left without packages gets an empty index: update_PACKAGES()
-# stops on such a directory, or leaves its old index in place.
-_update-indexes:
-    #!/usr/bin/env Rscript
-    dirs <- list(
-      source = "src/contrib",
-      win.binary = Sys.glob(c("bin/windows/contrib/*", "bin/windows/arm64/contrib/*")),
-      mac.binary = Sys.glob("bin/macosx/big-sur-arm64/contrib/*")
-    )
-    pattern <- c(source = "_.*[.]tar[.]gz$", win.binary = "_.*[.]zip$", mac.binary = "_.*[.]tgz$")
-    for (type in names(dirs)) {
-      for (dir in dirs[[type]]) {
-        if (length(list.files(dir, pattern[[type]]))) {
-          tools::update_PACKAGES(dir, type = type, latestOnly = FALSE)
-        } else {
-          message("No packages left in ", dir, "; writing an empty index.")
-          index <- file.path(dir, "PACKAGES")
-          writeLines(character(), index)
-          close(gzfile(paste0(index, ".gz"), "w"))
-          saveRDS(read.dcf(index), paste0(index, ".rds"), compress = "xz")
-        }
-      }
+    if (is.null(out)) {
+      quit(save = "no")
     }
+    o <- order(out$Platform, out$R, out$Package)
+    write.table(out[o, , drop = FALSE], row.names = FALSE, col.names = TRUE, quote = FALSE)
 
 _deploy-reminder:
     @printf '\nLocal repo updated.\nRun `just deploy` to push the changes to the server.\n\n'
