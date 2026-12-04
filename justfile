@@ -21,7 +21,7 @@ remove-r-version r_version: && _deploy-reminder
     rm -rf bin/windows/arm64/contrib/{{r_version}}
     rm -rf bin/macosx/big-sur-arm64/contrib/{{r_version}}
 
-remove package: && _deploy-reminder
+remove package: && _update-indexes _deploy-reminder
     rm -f src/contrib/{{package}}_*.tar.gz
     rm -f bin/windows/contrib/*/{{package}}_*.zip
     rm -f bin/windows/arm64/contrib/*/{{package}}_*.zip
@@ -30,10 +30,6 @@ remove package: && _deploy-reminder
     rm -rf bin/windows/contrib/*/Archive/{{package}}
     rm -rf bin/windows/arm64/contrib/*/Archive/{{package}}
     rm -rf bin/macosx/big-sur-arm64/contrib/*/Archive/{{package}}
-    Rscript -e 'drat::updateRepo(".", type = "source")'
-    Rscript -e 'drat::updateRepo(".", type = "win.binary", version = NA)'
-    Rscript -e 'for (d in Sys.glob("bin/windows/arm64/contrib/*")) tools::write_PACKAGES(d, type = "win.binary", latestOnly = FALSE)'
-    Rscript -e 'drat::updateRepo(".", type = "mac.binary.big-sur-arm64", version = NA)'
 
 sources:
     #!/usr/bin/env Rscript
@@ -71,6 +67,31 @@ _binaries glob:
     out <- do.call(rbind, rows)
     o <- order(out$R, out$Package)
     write.table(out[o, , drop = FALSE], row.names = FALSE, col.names = TRUE, quote = FALSE)
+
+# Update the package indexes as drat::updateRepo() does, except that a
+# directory left without packages gets an empty index: update_PACKAGES()
+# stops on such a directory, or leaves its old index in place.
+_update-indexes:
+    #!/usr/bin/env Rscript
+    dirs <- list(
+      source = "src/contrib",
+      win.binary = Sys.glob(c("bin/windows/contrib/*", "bin/windows/arm64/contrib/*")),
+      mac.binary = Sys.glob("bin/macosx/big-sur-arm64/contrib/*")
+    )
+    pattern <- c(source = "_.*[.]tar[.]gz$", win.binary = "_.*[.]zip$", mac.binary = "_.*[.]tgz$")
+    for (type in names(dirs)) {
+      for (dir in dirs[[type]]) {
+        if (length(list.files(dir, pattern[[type]]))) {
+          tools::update_PACKAGES(dir, type = type, latestOnly = FALSE)
+        } else {
+          message("No packages left in ", dir, "; writing an empty index.")
+          index <- file.path(dir, "PACKAGES")
+          writeLines(character(), index)
+          close(gzfile(paste0(index, ".gz"), "w"))
+          saveRDS(read.dcf(index), paste0(index, ".rds"), compress = "xz")
+        }
+      }
+    }
 
 _deploy-reminder:
     @printf '\nLocal repo updated.\nRun `just deploy` to push the changes to the server.\n\n'
