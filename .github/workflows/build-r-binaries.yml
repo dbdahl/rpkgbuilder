@@ -69,7 +69,9 @@ jobs:
       - name: Extract Dependencies from DESCRIPTION
         shell: bash
         run: |
-          desc_path="$(tar -tzf "${SOURCE_BASENAME}.tar.gz" | awk '/\/DESCRIPTION$/ { print; exit }')"
+          # Read the whole listing: if awk stopped early, tar could die of
+          # SIGPIPE, which pipefail turns into a failed step.
+          desc_path="$(tar -tzf "${SOURCE_BASENAME}.tar.gz" | awk '/^[^\/]+\/DESCRIPTION$/ && !found { print; found = 1 }')"
           if [ -z "$desc_path" ]; then
             echo "Could not locate DESCRIPTION in ${SOURCE_BASENAME}.tar.gz" >&2
             exit 1
