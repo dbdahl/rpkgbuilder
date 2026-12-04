@@ -17,21 +17,32 @@ on:
         type: choice
         options:
           - windows
+          - windows-arm
           - macOS
 
 jobs:
   build-r-package:
-    runs-on: ${{ inputs.os == 'windows' && 'windows-latest' || 'macos-latest' }}
+    runs-on: ${{ inputs.os == 'windows' && 'windows-latest' || inputs.os == 'windows-arm' && 'windows-11-arm' || 'macos-latest' }}
 
     steps:
-      - name: Install Rust GNU Toolchain (Windows only)
-        if: runner.os == 'Windows'
+      - name: Install Rust GNU Toolchain (Windows x86_64 only)
+        if: runner.os == 'Windows' && runner.arch == 'X64'
         shell: bash
         run: |
           rustup toolchain install stable-x86_64-pc-windows-gnu
           rustup default stable-x86_64-pc-windows-gnu
           rustup target add x86_64-pc-windows-gnu
           echo "CARGO_BUILD_TARGET=x86_64-pc-windows-gnu" >> $GITHUB_ENV
+
+      # R for Windows ARM64 builds with Rtools' LLVM toolchain, so Rust's
+      # standard library must be the gnullvm one. The host toolchain stays MSVC.
+      - name: Install Rust GNU LLVM Target (Windows ARM64 only)
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        shell: bash
+        run: |
+          rustup toolchain install stable --target aarch64-pc-windows-gnullvm
+          rustup default stable
+          echo "CARGO_BUILD_TARGET=aarch64-pc-windows-gnullvm" >> $GITHUB_ENV
 
       - name: Set up environment
         shell: bash
@@ -147,10 +158,12 @@ jobs:
 
           $scriptPath = Join-Path $env:RUNNER_TEMP 'install-deps.R'
           @'
+          # CRAN has no ARM64 Windows binaries, but R-universe's mirror does.
+          winarm <- R.version$arch == "aarch64"
           repos <- c(
             dahl = "https://dahl.byu.edu/r",
             dbdahl = "https://dbdahl.r-universe.dev",
-            CRAN = "https://cloud.r-project.org"
+            CRAN = if (winarm) "https://cran.r-universe.dev" else "https://cloud.r-project.org"
           )
           deps <- strsplit(Sys.getenv("DIRECT_DEPS"), ",", fixed = TRUE)[[1]]
           message("Installing direct dependencies with recursive strong deps: ",
@@ -177,6 +190,23 @@ jobs:
           fi
           echo "BINARY_FILE=${files[0]}" >> $GITHUB_ENV
           echo "BINARY_NAME=$(basename "${files[0]}")" >> $GITHUB_ENV
+
+      # The community builds of R for Windows ARM64 look for binaries in their
+      # own directory, which has changed before. rpkgbuilder files the binary
+      # under bin/windows/arm64; this shows whether that still matches.
+      - name: Report Binary Repository Path (Windows ARM64 only)
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        shell: Rscript {0}
+        run: |
+          line <- sprintf(
+            "R %s (%s, pkgType %s) installs binaries from <repo>%s",
+            getRversion(),
+            R.version$platform,
+            .Platform$pkgType,
+            contrib.url("", type = "binary")
+          )
+          message(line)
+          cat(line, "\n", file = Sys.getenv("GITHUB_STEP_SUMMARY"), append = TRUE)
 
       - name: Upload Binary R Package
         id: upload

@@ -3,7 +3,7 @@
 set script_name (basename (status --current-filename))
 
 if test (count $argv) -lt 1 -o (count $argv) -gt 2
-    echo "usage: $script_name PACKAGE_FILE [none|windows|macOS|both]" >&2
+    echo "usage: $script_name PACKAGE_FILE [none|windows|windows-arm|macOS|both|all]" >&2
     exit 1
 end
 
@@ -16,11 +16,11 @@ if test (count $argv) -eq 2
 end
 
 switch $target
-    case none windows both
+    case none windows windows-arm both all
     case macOS macos
         set target macOS
     case '*'
-        echo "invalid target '$target' (expected none, windows, macOS, or both)" >&2
+        echo "invalid target '$target' (expected none, windows, windows-arm, macOS, both, or all)" >&2
         exit 1
 end
 
@@ -45,8 +45,25 @@ or begin
     exit 1
 end
 
+set pkg_name (string replace -r '_.*' '' -- $pkg_basename)
+
 if string match -q '*.tgz' -- $pkg_basename
     Rscript -e 'drat::insertPackage("'$pkg_filename'", repodir=".", action="archive", OSflavour="aarch64-apple-darwin20")'
+else if string match -q '*.zip' -- $pkg_basename
+    and unzip -p $pkg_filename $pkg_name/DESCRIPTION | string match -qr '^Built: .*aarch64-w64-mingw32'
+    # drat files every .zip under bin/windows/contrib, where an ARM64 binary
+    # would replace the x86_64 one of the same name. R for Windows ARM64 looks
+    # under bin/windows/arm64/contrib instead, so give drat a staging
+    # repository whose bin/windows is that directory.
+    mkdir -p bin/windows/arm64; or exit $status
+    set staging (mktemp -d); or exit $status
+    mkdir $staging/bin
+    and touch $staging/index.html
+    and ln -s (realpath bin/windows/arm64) $staging/bin/windows
+    and Rscript -e 'drat::insertPackage("'$pkg_filename'", repodir="'$staging'", action="archive")'
+    set insert_status $status
+    rm -r $staging
+    test $insert_status -eq 0
 else
     Rscript -e 'drat::insertPackage("'$pkg_filename'", repodir=".", action="archive")'
 end
@@ -79,9 +96,13 @@ function dispatch_build --argument-names os_name source_name
 end
 
 switch $target
-    case windows macOS
+    case windows windows-arm macOS
         dispatch_build $target $source_basename; or exit $status
     case both
         dispatch_build windows $source_basename; or exit $status
+        dispatch_build macOS $source_basename; or exit $status
+    case all
+        dispatch_build windows $source_basename; or exit $status
+        dispatch_build windows-arm $source_basename; or exit $status
         dispatch_build macOS $source_basename; or exit $status
 end

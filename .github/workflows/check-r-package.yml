@@ -19,20 +19,31 @@ on:
           - macOS
           - macOS-intel
           - windows
+          - windows-arm
 
 jobs:
   check-r-package:
-    runs-on: ${{ inputs.os == 'windows' && 'windows-latest' || inputs.os == 'macOS-intel' && 'macos-15-intel' || 'macos-latest' }}
+    runs-on: ${{ inputs.os == 'windows' && 'windows-latest' || inputs.os == 'windows-arm' && 'windows-11-arm' || inputs.os == 'macOS-intel' && 'macos-15-intel' || 'macos-latest' }}
 
     steps:
-      - name: Install Rust GNU Toolchain (Windows only)
-        if: runner.os == 'Windows'
+      - name: Install Rust GNU Toolchain (Windows x86_64 only)
+        if: runner.os == 'Windows' && runner.arch == 'X64'
         shell: bash
         run: |
           rustup toolchain install stable-x86_64-pc-windows-gnu
           rustup default stable-x86_64-pc-windows-gnu
           rustup target add x86_64-pc-windows-gnu
           echo "CARGO_BUILD_TARGET=x86_64-pc-windows-gnu" >> $GITHUB_ENV
+
+      # R for Windows ARM64 builds with Rtools' LLVM toolchain, so Rust's
+      # standard library must be the gnullvm one. The host toolchain stays MSVC.
+      - name: Install Rust GNU LLVM Target (Windows ARM64 only)
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        shell: bash
+        run: |
+          rustup toolchain install stable --target aarch64-pc-windows-gnullvm
+          rustup default stable
+          echo "CARGO_BUILD_TARGET=aarch64-pc-windows-gnullvm" >> $GITHUB_ENV
 
       - name: Set up environment
         shell: bash
@@ -75,10 +86,12 @@ jobs:
           if (length(deps) == 0) {
             message("No package dependencies to install.")
           } else {
+            # CRAN has no ARM64 Windows binaries, but R-universe's mirror does.
+            winarm <- .Platform$OS.type == "windows" && R.version$arch == "aarch64"
             repos <- c(
               dahl = "https://dahl.byu.edu/r",
               dbdahl = "https://dbdahl.r-universe.dev",
-              CRAN = "https://cloud.r-project.org"
+              CRAN = if (winarm) "https://cran.r-universe.dev" else "https://cloud.r-project.org"
             )
             message("Installing dependencies with recursive strong deps: ",
                     paste(deps, collapse = ", "))

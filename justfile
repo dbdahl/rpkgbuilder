@@ -2,7 +2,7 @@ actions:
     @gh run list -R dbdahl/rpkgbuilder --workflow build-r-binaries.yml --limit 10
 
 # Check a deployed source package, such as salso_0.3.72, on macOS,
-# macOS-intel, or windows.
+# macOS-intel, windows, or windows-arm.
 check source_basename os="macOS":
     gh workflow run check-r-package.yml --repo dbdahl/rpkgbuilder --ref main -f source_basename={{source_basename}} -f os={{os}}
 
@@ -18,17 +18,21 @@ deploy:
 
 remove-r-version r_version: && _deploy-reminder
     rm -rf bin/windows/contrib/{{r_version}}
+    rm -rf bin/windows/arm64/contrib/{{r_version}}
     rm -rf bin/macosx/big-sur-arm64/contrib/{{r_version}}
 
 remove package: && _deploy-reminder
     rm -f src/contrib/{{package}}_*.tar.gz
     rm -f bin/windows/contrib/*/{{package}}_*.zip
+    rm -f bin/windows/arm64/contrib/*/{{package}}_*.zip
     rm -f bin/macosx/big-sur-arm64/contrib/*/{{package}}_*.tgz
     rm -rf src/contrib/Archive/{{package}}
     rm -rf bin/windows/contrib/*/Archive/{{package}}
+    rm -rf bin/windows/arm64/contrib/*/Archive/{{package}}
     rm -rf bin/macosx/big-sur-arm64/contrib/*/Archive/{{package}}
     Rscript -e 'drat::updateRepo(".", type = "source")'
     Rscript -e 'drat::updateRepo(".", type = "win.binary", version = NA)'
+    Rscript -e 'for (d in Sys.glob("bin/windows/arm64/contrib/*")) tools::write_PACKAGES(d, type = "win.binary", latestOnly = FALSE)'
     Rscript -e 'drat::updateRepo(".", type = "mac.binary.big-sur-arm64", version = NA)'
 
 sources:
@@ -43,6 +47,8 @@ sources:
     )
 
 windows: (_binaries "bin/windows/contrib/*/PACKAGES")
+
+windows-arm: (_binaries "bin/windows/arm64/contrib/*/PACKAGES")
 
 macos: (_binaries "bin/macosx/big-sur-arm64/contrib/*/PACKAGES")
 
